@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Leaf control</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#1d160c;font:16px system-ui,sans-serif;color:#fff8e6}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#msg{position:fixed;left:16px;right:16px;top:16px;text-align:center;text-shadow:0 1px 4px #000}
+button{position:fixed;left:50%;bottom:32px;transform:translateX(-50%);border:0;border-radius:32px;padding:16px 28px;font:600 18px system-ui;background:#f2bc1b;color:#2b1d00}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted></video>
+<canvas id="c"></canvas>
+<div id="msg">Prop your phone up, then show one hand to the back camera.</div>
+<button id="go">Start camera</button>
+<script type="module">
+const v = document.getElementById('v'), c = document.getElementById('c'), g = c.getContext('2d');
+const msg = document.getElementById('msg'), go = document.getElementById('go');
+let tracker, hand = null, lastSize = 0, lastTime = -1;
+
+const leaves = Array.from({length: 220}, () => ({
+  x: Math.random() * innerWidth, y: Math.random() * innerHeight,
+  vx: 0, vy: 0, s: 5 + Math.random() * 8, a: Math.random() * 6.3,
+  r: 40 + Math.random() * 110,
+  color: ['#f7c521', '#eaa812', '#ffd94a'][Math.random() * 3 | 0]
+}));
+
+go.onclick = async () => {
+  go.disabled = true;
+  msg.textContent = 'Loading hand tracking…';
+  try {
+    const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+    const {FilesetResolver, HandLandmarker} = await import(base + '/vision_bundle.mjs');
+    const files = await FilesetResolver.forVisionTasks(base + '/wasm');
+    tracker = await HandLandmarker.createFromOptions(files, {
+      baseOptions: {modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+      runningMode: 'VIDEO', numHands: 1
+    });
+    v.srcObject = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'environment', width: 640, height: 480}});
+    await v.play();
+    go.remove();
+    msg.textContent = 'Open hand: swirl. Fist: gather. Push toward camera: blast.';
+  } catch (e) {
+    msg.textContent = 'Could not start (' + e.message + '). Open this page over https and allow the camera.';
+    go.disabled = false;
+  }
+};
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+// Turn the 21 hand points into position, size and fist/open
+function readHand(p) {
+  const k = Math.max(c.width / v.videoWidth, c.height / v.videoHeight);
+  const pts = p.map(q => ({
+    x: q.x * v.videoWidth * k + (c.width - v.videoWidth * k) / 2,
+    y: q.y * v.videoHeight * k + (c.height - v.videoHeight * k) / 2
+  }));
+  const size = dist(pts[0], pts[9]);
+  const reach = [8, 12, 16, 20].reduce((sum, i) => sum + dist(pts[0], pts[i]), 0) / 4;
+  return {x: pts[9].x, y: pts[9].y, size, fist: reach < size * 1.3};
+}
+
+function frame() {
+  if (c.width !== innerWidth || c.height !== innerHeight) { c.width = innerWidth; c.height = innerHeight; }
+  let blast = false;
+  if (tracker && v.readyState > 1 && v.currentTime !== lastTime) {
+    lastTime = v.currentTime;
+    const found = tracker.detectForVideo(v, performance.now()).landmarks[0];
+    hand = found ? readHand(found) : null;
+    if (hand) {
+      // hand suddenly looks bigger = pushed toward the camera
+      blast = !hand.fist && lastSize > 0 && hand.size > lastSize * 1.18;
+    }
+    lastSize = hand ? hand.size : 0;
+  }
+  g.clearRect(0, 0, c.width, c.height);
+  for (const l of leaves) {
+    if (hand) {
+      const dx = l.x - hand.x, dy = l.y - hand.y, d = Math.hypot(dx, dy) || 1;
+      const want = hand.fist ? l.r * 0.2 : l.r;
+      const pull = (want - d) * (hand.fist ? 0.02 : 0.006);
+      const spin = hand.fist ? 0.3 : 0.9;
+      l.vx += dx / d * pull - dy / d * spin;
+      l.vy += dy / d * pull + dx / d * spin;
+      if (blast) { l.vx += dx / d * 35; l.vy += dy / d * 35; }
+    } else {
+      l.vy += 0.08; // no hand: leaves fall
+    }
+    l.vx *= 0.9; l.vy *= 0.9;
+    l.x += l.vx; l.y += l.vy;
+    l.y = Math.min(l.y, c.height - 10);
+    l.a += 0.02 + Math.abs(l.vx) * 0.01;
+    g.save();
+    g.translate(l.x, l.y);
+    g.rotate(l.a);
+    g.fillStyle = l.color;
+    g.beginPath();                       // fan-shaped ginkgo leaf
+    g.moveTo(0, l.s);
+    g.arc(0, l.s, l.s * 1.8, -2.4, -0.75);
+    g.fill();
+    g.restore();
+  }
+  requestAnimationFrame(frame);
+}
+frame();
+</script>
+</body>
+</html>
